@@ -368,20 +368,24 @@ impl Repositorio {
 
         let receita_id = tx.last_insert_rowid();
 
-        // Inserir itens
+        // Inserir itens usando prepared statement com reset reutilizado:
+        // evita recompilar o SQL a cada linha (grande ganho em cupons com
+        // muitos itens, pois cada `prepare` faz parsing do SQL).
+        let mut stmt = tx.prepare_cached(
+            "INSERT INTO items (receipt_id, descricao, quantidade, preco_unitario, preco_total, grupo) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )?;
         for item in &cupom.itens {
-            tx.execute(
-                "INSERT INTO items (receipt_id, descricao, quantidade, preco_unitario, preco_total, grupo) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    receita_id,
-                    item.item.descricao,
-                    item.item.quantidade,
-                    item.item.preco_unitario,
-                    item.item.preco_total,
-                    format!("{}", item.grupo)
-                ],
-            )?;
+            stmt.execute(params![
+                receita_id,
+                item.item.descricao,
+                item.item.quantidade,
+                item.item.preco_unitario,
+                item.item.preco_total,
+                format!("{}", item.grupo)
+            ])?;
         }
+        // Liberar o empréstimo de `tx` feito pelo statement antes do commit.
+        drop(stmt);
 
         // Commit transaction
         tx.commit()?;
@@ -512,6 +516,24 @@ impl Repositorio {
     /// `Result<Self, DbError>` - Nova instância do repositório ou erro de conexão.
     pub fn new(path: &Path) -> Result<Self, DbError> {
         let mut conn = Connection::open(path).map_err(DbError::from)?;
+
+        // PRAGMAs de desempenho (seguros para o uso local single-connection):
+        // - foreign_keys: necessário para ON DELETE CASCADE funcionar.
+        // - journal_mode=WAL: leituras não bloqueiam escritas e vice-versa,
+        //   com commits consideravelmente mais rápidos que o modo rollback journal.
+        // - synchronous=NORMAL: seguro com WAL (o SQLite recupera o WAL após
+        //   queda de energia), eliminando fsync por transação.
+        // - cache_size=-8000: ~8 MB de cache de páginas por conexão.
+        // - temp_store=MEMORY: tabelas temporárias ordenadas em RAM.
+        // - mmap_size=32MB: mapeamento de memória reduz syscalls de leitura.
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA cache_size = -8000;
+             PRAGMA temp_store = MEMORY;
+             PRAGMA mmap_size = 33554432;",
+        )?;
 
         // Apply migrations automatically
         Self::migrar(&mut conn)?;

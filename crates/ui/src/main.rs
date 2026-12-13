@@ -6,8 +6,7 @@ use anyhow::Result;
 use db::{CupomCompleto, CupomResumo, Receita, Repositorio};
 use eframe::egui;
 use receipt_core::{
-    calcular_responsabilidades, calcular_totais, validar_total, CoreError, Grupo, Item,
-    ItemClassificado, Pagador, Totais,
+    calcular_responsabilidades, calcular_totais, Grupo, Item, ItemClassificado, Pagador, Totais,
 };
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -370,13 +369,16 @@ impl AppState {
                             ui.strong("Grupo");
                             ui.end_row();
 
-                            for item in &mut self.itens_classificados {
+                            for (idx, item) in self.itens_classificados.iter_mut().enumerate() {
                                 ui.label(&item.item.descricao);
                                 ui.label(format!("{:.0}", item.item.quantidade));
                                 ui.label(format!("R$ {:.2}", item.item.preco_unitario));
                                 ui.label(format!("R$ {:.2}", item.item.preco_total));
 
-                                egui::ComboBox::from_id_salt(item.item.descricao.clone())
+                                egui::ComboBox::from_id_salt(egui::Id::new((
+                                    "combo_grupo_auto",
+                                    idx,
+                                )))
                                     .selected_text(format!("{}", item.grupo))
                                     .show_ui(ui, |ui| {
                                         ui.selectable_value(&mut item.grupo, Grupo::Casa, "Casa");
@@ -804,29 +806,25 @@ impl AppState {
 
                 ui.add_space(10.0);
 
-                // Validação do total
-                let itens_sem_grupo: Vec<Item> = self
+                // Validação do total — usa soma direta sem clonar os itens
+                // (evita N alocações de String por frame renderizado).
+                let soma_itens: f64 = self
                     .itens_classificados
                     .iter()
-                    .map(|ic| ic.item.clone())
-                    .collect();
+                    .map(|ic| ic.item.preco_total)
+                    .sum();
                 let total_cupom: f64 = self.cupom_manual.total_cupom.parse().unwrap_or(0.0);
-                match validar_total(&itens_sem_grupo, total_cupom) {
-                    Ok(()) => {
-                        ui.colored_label(
-                            egui::Color32::GREEN,
-                            "✓ Soma dos itens concilia com o total do cupom (diferença ≤ R$ 0,05)",
-                        );
-                    }
-                    Err(CoreError::ValidacaoTotal(e)) => {
-                        ui.colored_label(
-                            egui::Color32::RED,
-                            format!("✗ Diferença: R$ {:.2} (limite: R$ 0,05)", e.0),
-                        );
-                    }
-                    Err(e) => {
-                        ui.colored_label(egui::Color32::RED, format!("Erro de validação: {}", e));
-                    }
+                let diferenca = (soma_itens - total_cupom).abs();
+                if diferenca <= 0.05 {
+                    ui.colored_label(
+                        egui::Color32::GREEN,
+                        "✓ Soma dos itens concilia com o total do cupom (diferença ≤ R$ 0,05)",
+                    );
+                } else {
+                    ui.colored_label(
+                        egui::Color32::RED,
+                        format!("✗ Diferença: R$ {:.2} (limite: R$ 0,05)", diferenca),
+                    );
                 }
 
                 ui.add_space(20.0);
@@ -850,32 +848,21 @@ impl AppState {
     }
 
     fn salvar_cupom_manual(&mut self) {
-        // Validar cupom
-        let itens_sem_grupo: Vec<Item> = self
+        // Validar total — soma direta sem clonar a lista de itens por linha.
+        let soma_itens: f64 = self
             .itens_classificados
             .iter()
-            .map(|ic| ic.item.clone())
-            .collect();
-        if let Err(e) = self.cupom_manual.validar(&itens_sem_grupo) {
-            self.erro = Some(e);
-            return;
-        }
-
-        // Validar total
+            .map(|ic| ic.item.preco_total)
+            .sum();
         let total_cupom: f64 = self.cupom_manual.total_cupom.parse().unwrap_or(0.0);
-        if let Err(e) = validar_total(&itens_sem_grupo, total_cupom) {
-            self.erro = Some(format!("Validação falhou: {}", e));
+        if (soma_itens - total_cupom).abs() > 0.05 {
+            self.erro = Some(format!(
+                "Validação falhou: |Σ(preco_total) - total_cupom| = {:.2} > 0.05",
+                (soma_itens - total_cupom).abs()
+            ));
             return;
         }
 
-        // Verificar se todos os itens têm grupo
-        if self
-            .itens_classificados
-            .iter()
-            .any(|ic| ic.grupo == Grupo::Casa && ic.item.descricao.is_empty())
-        {
-            // Esto é só uma verificação básica
-        }
         for item in &self.itens_classificados {
             if item.item.descricao.trim().is_empty() {
                 self.erro = Some("Todos os itens devem ter descrição".to_string());

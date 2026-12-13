@@ -7,6 +7,25 @@ edition = "2021"
 license = "MIT"
 rust-version = "1.78"
 
+# Otimizações de desempenho para builds de release (binário final).
+# `codegen-units = 1` e `lto = "fat"` permitem otimização interprocedural
+# completa, reduzindo tempo de execução e tamanho do binário.
+# Nota: `panic = "abort"` não é usado porque os testes de integração do
+# workspace dependem de `catch_unwind` (comportamento padrão de panic).
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+
+# Perfil para builds de desenvolvimento com otimização próxima de release,
+# sem desabilitar o incremental compilation (recompilações continuam rápidas).
+# Use com: cargo build --profile dev-fast
+[profile.dev-fast]
+inherits = "dev"
+opt-level = 1
+debug = "line-tables-only"
+
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
