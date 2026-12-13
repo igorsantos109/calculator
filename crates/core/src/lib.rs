@@ -29,20 +29,21 @@ pub enum Pagador {
 
 impl std::fmt::Display for Pagador {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Pagador::Igor => write!(f, "igor"),
-            Pagador::Renan => write!(f, "renan"),
-        }
+        // Strings estáticas: evita alocação no caminho quente de persistência.
+        f.write_str(match self {
+            Pagador::Igor => "igor",
+            Pagador::Renan => "renan",
+        })
     }
 }
 
 impl std::fmt::Display for Grupo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Grupo::Casa => write!(f, "casa"),
-            Grupo::Igor => write!(f, "igor"),
-            Grupo::Renan => write!(f, "renan"),
-        }
+        f.write_str(match self {
+            Grupo::Casa => "casa",
+            Grupo::Igor => "igor",
+            Grupo::Renan => "renan",
+        })
     }
 }
 
@@ -192,11 +193,18 @@ pub fn calcular_totais(itens: &[ItemClassificado]) -> Totais {
     totals
 }
 
+/// Versão com iterador de [`Item`] puro (sem classificação), usada quando o
+/// chamador já possui apenas `&[Item]`. Evita alocar um `Vec<ItemClassificado>`
+/// intermediário (uma alocação por item) em rotinas de validação/relatório.
+pub fn somar_preco_total(itens: &[Item]) -> f64 {
+    itens.iter().map(|item| item.preco_total).sum()
+}
+
 /// Valida se a soma dos preços totais dos itens está dentro da tolerância do total do cupom.
 ///
 /// Tolerância: `|Σ(preco_total dos itens) − total_cupom| ≤ 0.05`
 pub fn validar_total(itens: &[Item], total_cupom: f64) -> Result<(), CoreError> {
-    let soma: f64 = itens.iter().map(|item| item.preco_total).sum();
+    let soma = somar_preco_total(itens);
     let diferencial = (soma - total_cupom).abs();
 
     if diferencial <= 0.05 {
@@ -278,6 +286,26 @@ mod tests {
         // Soma = 25.0, total_cupom = 25.0 → diferencial = 0.0 ≤ 0.05
         let resultado = validar_total(&itens, 25.0);
         assert!(resultado.is_ok());
+    }
+
+    #[test]
+    fn test_somar_preco_total() {
+        let itens = vec![
+            Item {
+                descricao: "Produto A".to_string(),
+                quantidade: 2.0,
+                preco_unitario: 10.0,
+                preco_total: 20.0,
+            },
+            Item {
+                descricao: "Produto B".to_string(),
+                quantidade: 1.0,
+                preco_unitario: 5.0,
+                preco_total: 5.5,
+            },
+        ];
+        assert!((somar_preco_total(&itens) - 25.5).abs() < 1e-9);
+        assert_eq!(somar_preco_total(&[]), 0.0);
     }
 
     #[test]
